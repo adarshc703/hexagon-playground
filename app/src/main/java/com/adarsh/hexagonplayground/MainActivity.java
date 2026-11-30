@@ -72,7 +72,8 @@ public class MainActivity extends Activity {
     private void buildUi() {
         root = column(); root.setBackgroundColor(0xFF090E18); pad(root, 20);
         ScrollView scroll = new ScrollView(this); scroll.addView(root); setContentView(scroll);
-        TextView eyebrow = text("LOCAL AI  /  SNAPDRAGON", 11); eyebrow.setTextColor(0xFF66E3C4); eyebrow.setLetterSpacing(0.12f); root.addView(eyebrow);\n        TextView title = text("Hexagon Playground", 27); title.setTypeface(null,1); title.setTextColor(0xFFFFFFFF); root.addView(title);
+        TextView eyebrow = text("LOCAL AI  /  SNAPDRAGON", 11); eyebrow.setTextColor(0xFF66E3C4); eyebrow.setLetterSpacing(0.12f); root.addView(eyebrow);
+        TextView title = text("Hexagon Playground", 27); title.setTypeface(null,1); title.setTextColor(0xFFFFFFFF); root.addView(title);
         TextView sub = text("Your private, on-device AI workspace", 14); sub.setTextColor(0xFF9AA6BC); root.addView(sub);
         root.addView(space(18));
         LinearLayout dash = column();
@@ -119,7 +120,8 @@ public class MainActivity extends Activity {
         ((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
         ram.setText(String.format(Locale.US,"RAM: %d MB available / %d MB total",mi.availMem/(1024*1024),mi.totalMem/(1024*1024)));
         String s; try { s=nativeEngineStatus(); } catch(Throwable e) { s="Native engine unavailable"; }
-        status.setText(nativeReady ? "●  Engine ready  ·  "+s : "●  Native engine failed to load");\n        status.setTextColor(nativeReady ? 0xFF66E3C4 : 0xFFFF7777);
+        status.setText(nativeReady ? "●  Engine ready  ·  "+s : "●  Native engine failed to load");
+        status.setTextColor(nativeReady ? 0xFF66E3C4 : 0xFFFF7777);
     }
     private void pickModel() {
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -187,7 +189,8 @@ public class MainActivity extends Activity {
     }
 
     private void loadModel(int index) {
-        if (!nativeReady) { showError("Native engine unavailable", "The llama.cpp native library could not be loaded. Reinstall a successfully built APK."); return; }\n        if (modelBusy || generating) return;
+        if (!nativeReady) { showError("Native engine unavailable", "The llama.cpp native library could not be loaded. Reinstall a successfully built APK."); return; }
+        if (modelBusy || generating) return;
         modelBusy = true;
         selectedModel.setText("Copying " + modelNames.get(index) + " into app storage…");
         status.setText("Engine: preparing model file.");
@@ -236,7 +239,11 @@ public class MainActivity extends Activity {
             main.post(() -> selectedModel.setText("No model loaded"));
         });
     }
-    private void showError(String title, String message) {\n        if (isFinishing()) return;\n        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show();\n    }\n    private void onNativeToken(String token) {
+    private void showError(String title, String message) {
+        if (isFinishing()) return;
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show();
+    }
+    private void onNativeToken(String token) {
         main.post(() -> output.append(token));
     }
 
@@ -248,7 +255,8 @@ public class MainActivity extends Activity {
         if (generating) return;
         String question=prompt.getText().toString().trim();
         if(question.isEmpty()) return;
-        if(!nativeReady) { showError("Engine unavailable", "The native llama.cpp library failed to load."); return; }\n        if(engineHandle==0) { showError("No model loaded", "Import and load a GGUF model first."); return; }
+        if(!nativeReady) { showError("Engine unavailable", "The native llama.cpp library failed to load."); return; }
+        if(engineHandle==0) { showError("No model loaded", "Import and load a GGUF model first."); return; }
         generating = true;
         output.setText("");
         worker.execute(() -> {
