@@ -31,7 +31,6 @@ Java_com_adarsh_hexagonplayground_MainActivity_nativeLoadModel(JNIEnv * env, job
     std::snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
 
     llama_model_params mp = llama_model_default_params();
-    mp.use_mmap = true;
     engine->model = llama_model_load_from_file(path, mp);
     if (!engine->model) {
         LOGE("Failed to load model from %s", path);
