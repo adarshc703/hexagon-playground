@@ -24,6 +24,15 @@ jobs:
           gradle-version: '8.7'
       - name: Install Android SDK components
         run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Build Qualcomm Hexagon HTP v73 runtime
+        working-directory: app/src/main/cpp/llama.cpp
+        run: |
+          python3 scripts/snapdragon/build.py --target android --hex-only --hex-arch v73 --install-dir pkg-hexagon-v73 --jobs 2
+      - name: Upload Hexagon HTP v73 runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hexagon-HTP-v73-runtime
+          path: app/src/main/cpp/llama.cpp/pkg-hexagon-v73/llama.cpp/lib/*.so
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
