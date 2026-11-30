@@ -1,7 +1,7 @@
 name: Android APK
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feature/bundled-llama-cpp" ]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned llama.cpp source
+        run: git clone --depth 1 --branch b12760 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -22,6 +24,15 @@ jobs:
           gradle-version: '8.7'
       - name: Install Android SDK components
         run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Build Qualcomm Hexagon HTP v73 runtime
+        working-directory: app/src/main/cpp/llama.cpp
+        run: |
+          python3 scripts/snapdragon/build.py --target android --install-dir pkg-hexagon-v73 --jobs 2
+      - name: Upload Hexagon HTP v73 runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hexagon-HTP-v73-runtime
+          path: app/src/main/cpp/llama.cpp/pkg-hexagon-v73/llama.cpp/lib/*.so
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
