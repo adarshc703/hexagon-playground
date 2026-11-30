@@ -77,7 +77,7 @@ Java_com_adarsh_hexagonplayground_MainActivity_nativeLoadModel(JNIEnv * env, job
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_adarsh_hexagonplayground_MainActivity_nativeGenerate(JNIEnv * env, jobject, jlong handle, jstring prompt, jint maxTokens) {
+Java_com_adarsh_hexagonplayground_MainActivity_nativeGenerate(JNIEnv * env, jobject, jlong handle, jstring prompt, jint maxTokens, jobject callback) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (!engine || !engine->ctx || !engine->model) return env->NewStringUTF("No model is loaded.");
     if (prompt == nullptr) return env->NewStringUTF("Prompt is empty.");
@@ -100,15 +100,30 @@ Java_com_adarsh_hexagonplayground_MainActivity_nativeGenerate(JNIEnv * env, jobj
     llama_sampler * sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
     std::string output;
+    std::string pending;
+    jclass callbackClass = callback ? env->GetObjectClass(callback) : nullptr;
+    jmethodID onToken = callbackClass ? env->GetMethodID(callbackClass, "onNativeToken", "(Ljava/lang/String;)V") : nullptr;
     std::vector<char> piece(512);
     for (int i = 0; i < maxTokens; ++i) {
         llama_token token = llama_sampler_sample(sampler, engine->ctx, -1);
         if (llama_vocab_is_eog(vocab, token)) break;
         int n = llama_token_to_piece(vocab, token, piece.data(), (int)piece.size(), 0, true);
-        if (n > 0) output.append(piece.data(), (size_t)n);
+        if (n > 0) { output.append(piece.data(), (size_t)n); pending.append(piece.data(), (size_t)n); }
+        if (onToken && (i % 4 == 3 || llama_vocab_is_eog(vocab, token))) {
+            jstring chunk = env->NewStringUTF(pending.c_str());
+            if (chunk) { env->CallVoidMethod(callback, onToken, chunk); env->DeleteLocalRef(chunk); }
+            pending.clear();
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
         llama_batch nextBatch = llama_batch_get_one(&token, 1);
         if (llama_decode(engine->ctx, nextBatch) != 0) break;
     }
+    if (onToken && !pending.empty()) {
+        jstring chunk = env->NewStringUTF(pending.c_str());
+        if (chunk) { env->CallVoidMethod(callback, onToken, chunk); env->DeleteLocalRef(chunk); }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (callbackClass) env->DeleteLocalRef(callbackClass);
     llama_sampler_free(sampler);
     return env->NewStringUTF(output.c_str());
 }
