@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private int selectedIndex = -1;
     private volatile boolean modelBusy = false;
     private volatile boolean generating = false;
+    private boolean nativeReady = false;
     private static native String nativeEngineStatus();
     private static native long nativeLoadModel(String path, int context, int threads);
     private static native String nativeLastError();
@@ -65,19 +66,19 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        try { System.loadLibrary("hexagon_native"); } catch (Throwable ignored) {}
+        try { System.loadLibrary("hexagon_native"); nativeReady = true; } catch (Throwable error) { nativeReady = false; }
         buildUi(); refreshDashboard();
     }
     private void buildUi() {
-        root = column(); root.setBackgroundColor(0xFF0D111B); pad(root, 18);
+        root = column(); root.setBackgroundColor(0xFF090E18); pad(root, 20);
         ScrollView scroll = new ScrollView(this); scroll.addView(root); setContentView(scroll);
-        TextView title = text("Hexagon Playground", 25); title.setTypeface(null,1); root.addView(title);
-        TextView sub = text("On-device GGUF lab • Snapdragon", 13); sub.setTextColor(0xFF9AA6BC); root.addView(sub);
+        TextView eyebrow = text("LOCAL AI  /  SNAPDRAGON", 11); eyebrow.setTextColor(0xFF66E3C4); eyebrow.setLetterSpacing(0.12f); root.addView(eyebrow);\n        TextView title = text("Hexagon Playground", 27); title.setTypeface(null,1); title.setTextColor(0xFFFFFFFF); root.addView(title);
+        TextView sub = text("Your private, on-device AI workspace", 14); sub.setTextColor(0xFF9AA6BC); root.addView(sub);
         root.addView(space(18));
         LinearLayout dash = column();
         device = text("Device: checking…", 15); dash.addView(device);
         ram = text("Memory: checking…", 15); dash.addView(ram);
-        status = text("Engine: checking…", 13); status.setTextColor(0xFFFFC66D); dash.addView(status);
+        status = text("●  Checking native engine…", 13); status.setTextColor(0xFFFFC66D); dash.addView(status);
         card(root,dash);
 
         TextView heading = text("Compute backend",19); heading.setTypeface(null,1); root.addView(heading);
@@ -95,7 +96,7 @@ public class MainActivity extends Activity {
         card(root,spinner); root.addView(backendInfo); root.addView(space(16));
 
         TextView mh=text("Models",19); mh.setTypeface(null,1); root.addView(mh);
-        root.addView(button("＋  Import GGUF model",this::pickModel));
+        TextView importButton = button("＋  Import GGUF model",this::pickModel); importButton.setBackground(bg(0xFF176B5B,16)); root.addView(importButton);
         modelList=column(); root.addView(modelList);
         selectedModel=text("No model loaded",13); selectedModel.setTextColor(0xFF9AA6BC); root.addView(selectedModel);
         root.addView(space(18));
@@ -104,7 +105,7 @@ public class MainActivity extends Activity {
         prompt=new EditText(this); prompt.setHint("Type a prompt…"); prompt.setTextColor(0xFFFFFFFF);
         prompt.setHintTextColor(0xFF7F8AA0); prompt.setBackground(bg(0xFF171D2A,16)); pad(prompt,12); root.addView(prompt);
         root.addView(space(8));
-        root.addView(button("Run inference",this::runInference));
+        TextView sendButton = button("Generate response  →",this::runInference); sendButton.setBackground(bg(0xFF176B5B,16)); root.addView(sendButton);
         output=text("Model responses will appear here.",14); output.setTextColor(0xFFD6DCE8);
         card(root,output);
         TextView note=text("Runs locally on the phone. Initial build uses CPU inference; Adreno and Hexagon acceleration are not enabled yet. Large models and long contexts may exceed available RAM.",12);
@@ -118,7 +119,7 @@ public class MainActivity extends Activity {
         ((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
         ram.setText(String.format(Locale.US,"RAM: %d MB available / %d MB total",mi.availMem/(1024*1024),mi.totalMem/(1024*1024)));
         String s; try { s=nativeEngineStatus(); } catch(Throwable e) { s="Native engine unavailable"; }
-        status.setText("Engine: "+s);
+        status.setText(nativeReady ? "●  Engine ready  ·  "+s : "●  Native engine failed to load");\n        status.setTextColor(nativeReady ? 0xFF66E3C4 : 0xFFFF7777);
     }
     private void pickModel() {
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -186,7 +187,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadModel(int index) {
-        if (modelBusy || generating) return;
+        if (!nativeReady) { showError("Native engine unavailable", "The llama.cpp native library could not be loaded. Reinstall a successfully built APK."); return; }\n        if (modelBusy || generating) return;
         modelBusy = true;
         selectedModel.setText("Copying " + modelNames.get(index) + " into app storage…");
         status.setText("Engine: preparing model file.");
@@ -235,7 +236,7 @@ public class MainActivity extends Activity {
             main.post(() -> selectedModel.setText("No model loaded"));
         });
     }
-    private void onNativeToken(String token) {
+    private void showError(String title, String message) {\n        if (isFinishing()) return;\n        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show();\n    }\n    private void onNativeToken(String token) {
         main.post(() -> output.append(token));
     }
 
@@ -247,7 +248,7 @@ public class MainActivity extends Activity {
         if (generating) return;
         String question=prompt.getText().toString().trim();
         if(question.isEmpty()) return;
-        if(engineHandle==0) { new AlertDialog.Builder(this).setMessage("Import and load a GGUF model first.").setPositiveButton("OK",null).show(); return; }
+        if(!nativeReady) { showError("Engine unavailable", "The native llama.cpp library failed to load."); return; }\n        if(engineHandle==0) { showError("No model loaded", "Import and load a GGUF model first."); return; }
         generating = true;
         output.setText("");
         worker.execute(() -> {
