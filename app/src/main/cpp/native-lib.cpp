@@ -4,7 +4,6 @@
 #include <string>
 #include <vector>
 #include <mutex>
-#include <cstdio>
 #include <cstring>
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "HexagonLLM", __VA_ARGS__)
@@ -12,28 +11,49 @@
 struct Engine {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
-    int fd = -1;
 };
 
 static std::once_flag backend_once;
+static std::mutex error_mutex;
+static std::string last_error = "No load attempt yet.";
+
+static void set_error(const std::string & message) {
+    std::lock_guard<std::mutex> lock(error_mutex);
+    last_error = message;
+    LOGE("%s", message.c_str());
+}
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_adarsh_hexagonplayground_MainActivity_nativeEngineStatus(JNIEnv * env, jobject) {
     return env->NewStringUTF("llama.cpp linked · CPU backend");
 }
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_adarsh_hexagonplayground_MainActivity_nativeLoadModel(JNIEnv * env, jobject, jint fd, jint nCtx, jint nThreads) {
-    std::call_once(backend_once, [] { llama_backend_init(); });
-    auto * engine = new Engine();
-    engine->fd = fd;
-    char path[64];
-    std::snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_adarsh_hexagonplayground_MainActivity_nativeLastError(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> lock(error_mutex);
+    return env->NewStringUTF(last_error.c_str());
+}
 
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_adarsh_hexagonplayground_MainActivity_nativeLoadModel(JNIEnv * env, jobject, jstring modelPath, jint nCtx, jint nThreads) {
+    std::call_once(backend_once, [] { llama_backend_init(); });
+    if (modelPath == nullptr) {
+        set_error("Model path is empty.");
+        return 0;
+    }
+    const char * path = env->GetStringUTFChars(modelPath, nullptr);
+    if (path == nullptr) {
+        set_error("Could not read model path from Android.");
+        return 0;
+    }
+
+    auto * engine = new Engine();
     llama_model_params mp = llama_model_default_params();
     engine->model = llama_model_load_from_file(path, mp);
     if (!engine->model) {
-        LOGE("Failed to load model from %s", path);
+        set_error(std::string("llama.cpp could not open or parse the GGUF file: ") + path +
+                  ". Check that it is a valid, supported GGUF and that enough memory is available.");
+        env->ReleaseStringUTFChars(modelPath, path);
         delete engine;
         return 0;
     }
@@ -45,11 +65,14 @@ Java_com_adarsh_hexagonplayground_MainActivity_nativeLoadModel(JNIEnv * env, job
     cp.n_threads = nThreads;
     cp.n_threads_batch = nThreads;
     engine->ctx = llama_init_from_model(engine->model, cp);
+    env->ReleaseStringUTFChars(modelPath, path);
     if (!engine->ctx) {
+        set_error("The GGUF model opened, but context creation failed. This usually means insufficient RAM; try closing other apps or using a smaller context.");
         llama_model_free(engine->model);
         delete engine;
         return 0;
     }
+    set_error("Model loaded successfully.");
     return reinterpret_cast<jlong>(engine);
 }
 
@@ -57,9 +80,11 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_adarsh_hexagonplayground_MainActivity_nativeGenerate(JNIEnv * env, jobject, jlong handle, jstring prompt, jint maxTokens) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (!engine || !engine->ctx || !engine->model) return env->NewStringUTF("No model is loaded.");
+    if (prompt == nullptr) return env->NewStringUTF("Prompt is empty.");
     const char * input = env->GetStringUTFChars(prompt, nullptr);
+    if (!input) return env->NewStringUTF("Could not read prompt.");
     const llama_vocab * vocab = llama_model_get_vocab(engine->model);
-    std::vector<llama_token> tokens(input ? std::strlen(input) + 32 : 64);
+    std::vector<llama_token> tokens(std::strlen(input) + 32);
     int32_t count = llama_tokenize(vocab, input, (int32_t)std::strlen(input), tokens.data(), (int32_t)tokens.size(), true, true);
     if (count < 0) {
         tokens.resize((size_t)-count);
@@ -81,8 +106,7 @@ Java_com_adarsh_hexagonplayground_MainActivity_nativeGenerate(JNIEnv * env, jobj
         if (llama_vocab_is_eog(vocab, token)) break;
         int n = llama_token_to_piece(vocab, token, piece.data(), (int)piece.size(), 0, true);
         if (n > 0) output.append(piece.data(), (size_t)n);
-        llama_token next = token;
-        llama_batch nextBatch = llama_batch_get_one(&next, 1);
+        llama_batch nextBatch = llama_batch_get_one(&token, 1);
         if (llama_decode(engine->ctx, nextBatch) != 0) break;
     }
     llama_sampler_free(sampler);
