@@ -6,21 +6,35 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import android.graphics.drawable.GradientDrawable;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int PICK_MODEL = 41;
     private final ArrayList<Uri> modelUris = new ArrayList<>();
     private final ArrayList<String> modelNames = new ArrayList<>();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
     private LinearLayout root, modelList;
-    private TextView status, ram, device, backendInfo, selectedModel;
+    private TextView status, ram, device, backendInfo, selectedModel, output;
+    private EditText prompt;
     private String backend = "CPU";
+    private long engineHandle = 0;
+    private ParcelFileDescriptor activeModelFd;
+    private int selectedIndex = -1;
     private static native String nativeEngineStatus();
+    private static native long nativeLoadModel(int fd, int context, int threads);
+    private static native String nativeGenerate(long handle, String prompt, int maxTokens);
+    private static native void nativeFreeModel(long handle);
 
     private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density); }
     private TextView text(String s, int size) {
@@ -61,14 +75,14 @@ public class MainActivity extends Activity {
 
         TextView heading = text("Compute backend",19); heading.setTypeface(null,1); root.addView(heading);
         Spinner spinner = new Spinner(this);
-        String[] choices = {"CPU (baseline)","Adreno 710 · OpenCL (experimental)","Hexagon HTP v73 · NPU (experimental)","Auto"};
+        String[] choices = {"CPU (available)","Adreno 710 · OpenCL (not integrated)","Hexagon HTP v73 · NPU (not integrated)","Auto (CPU fallback)"};
         spinner.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,choices));
-        backendInfo = text("Requested mode: CPU",13); backendInfo.setTextColor(0xFF9AA6BC);
+        backendInfo = text("CPU is the active backend in this build.",13); backendInfo.setTextColor(0xFF9AA6BC);
         spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             public void onNothingSelected(android.widget.AdapterView<?> p) {}
             public void onItemSelected(android.widget.AdapterView<?> p,View v,int pos,long id) {
-                backend = new String[]{"CPU","Adreno OpenCL","Hexagon HTP v73","Auto"}[pos];
-                backendInfo.setText("Requested mode: "+backend+"\nNot confirmed active until the native runtime reports it.");
+                backend = pos == 3 ? "Auto → CPU" : "CPU";
+                backendInfo.setText(pos == 0 || pos == 3 ? "Active backend: CPU" : "This accelerator is not compiled into this build. CPU remains active.");
             }
         });
         card(root,spinner); root.addView(backendInfo); root.addView(space(16));
@@ -76,22 +90,23 @@ public class MainActivity extends Activity {
         TextView mh=text("Models",19); mh.setTypeface(null,1); root.addView(mh);
         root.addView(button("＋  Import GGUF model",this::pickModel));
         modelList=column(); root.addView(modelList);
-        selectedModel=text("No model selected",13); selectedModel.setTextColor(0xFF9AA6BC); root.addView(selectedModel);
+        selectedModel=text("No model loaded",13); selectedModel.setTextColor(0xFF9AA6BC); root.addView(selectedModel);
         root.addView(space(18));
 
         TextView ch=text("Chat",19); ch.setTypeface(null,1); root.addView(ch);
-        EditText prompt=new EditText(this); prompt.setHint("Type a prompt…"); prompt.setTextColor(0xFFFFFFFF);
+        prompt=new EditText(this); prompt.setHint("Type a prompt…"); prompt.setTextColor(0xFFFFFFFF);
         prompt.setHintTextColor(0xFF7F8AA0); prompt.setBackground(bg(0xFF171D2A,16)); pad(prompt,12); root.addView(prompt);
         root.addView(space(8));
-        root.addView(button("Run inference",()->new AlertDialog.Builder(this).setTitle("Inference engine not ready")
-            .setMessage("The Android UI and model picker are ready, but llama.cpp JNI inference is not integrated yet. No fake response will be generated.")
-            .setPositiveButton("OK",null).show()));
-        root.addView(space(10));
-        TextView note=text("Telemetry: Android does not expose reliable NPU/GPU utilization percentages to ordinary apps. This starter shows RAM and backend status without inventing usage figures.",12);
+        root.addView(button("Run inference",this::runInference));
+        output=text("Model responses will appear here.",14); output.setTextColor(0xFFD6DCE8);
+        card(root,output);
+        TextView note=text("Runs locally on the phone. Initial build uses CPU inference; Adreno and Hexagon acceleration are not enabled yet. Large models and long contexts may exceed available RAM.",12);
         note.setTextColor(0xFF9AA6BC); root.addView(note);
     }
     private void refreshDashboard() {
-        device.setText("Device: "+android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL+" • "+android.os.Build.SOC_MODEL);
+        String soc = android.os.Build.MODEL;
+        if (android.os.Build.VERSION.SDK_INT >= 31) soc = android.os.Build.SOC_MODEL;
+        device.setText("Device: "+android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL+" • "+soc);
         ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();
         ((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
         ram.setText(String.format(Locale.US,"RAM: %d MB available / %d MB total",mi.availMem/(1024*1024),mi.totalMem/(1024*1024)));
@@ -100,6 +115,7 @@ public class MainActivity extends Activity {
     }
     private void pickModel() {
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(i,PICK_MODEL);
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
@@ -114,10 +130,61 @@ public class MainActivity extends Activity {
         modelList.removeAllViews();
         for(int n=0;n<modelNames.size();n++) {
             final int index=n; LinearLayout row=new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL);
-            TextView name=text(modelNames.get(n),14); name.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1)); row.addView(name);
-            row.addView(button("Select",()->selectedModel.setText("Selected: "+modelNames.get(index))));
-            row.addView(button("×",()->{modelNames.remove(index);modelUris.remove(index);renderModels();}));
+            TextView name=text(modelNames.get(n),13); name.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1)); row.addView(name);
+            row.addView(button("Load",()->loadModel(index)));
+            row.addView(button("×",()->{modelNames.remove(index);modelUris.remove(index);if(selectedIndex==index)unloadModel();renderModels();}));
             card(modelList,row);
         }
+    }
+    private void loadModel(int index) {
+        selectedModel.setText("Loading "+modelNames.get(index)+" …");
+        status.setText("Engine: loading model; this may take a while.");
+        worker.execute(() -> {
+            ParcelFileDescriptor pfd = null;
+            try {
+                pfd = getContentResolver().openFileDescriptor(modelUris.get(index), "r");
+                if (pfd == null) throw new IllegalStateException("Could not open selected model file.");
+                long handle = nativeLoadModel(pfd.getFd(), 512, 3);
+                if (handle == 0) throw new IllegalStateException("llama.cpp could not load this GGUF. Check the file and available memory.");
+                if (engineHandle != 0) nativeFreeModel(engineHandle);
+                if (activeModelFd != null) activeModelFd.close();
+                engineHandle = handle; activeModelFd = pfd; pfd = null; selectedIndex = index;
+                main.post(() -> { selectedModel.setText("Loaded: "+modelNames.get(index)+" • context 512"); status.setText("Engine: model loaded · CPU"); output.setText("Ready. Ask your first question."); });
+            } catch (Exception e) {
+                if (pfd != null) try { pfd.close(); } catch(Exception ignored) {}
+                String message = e.getMessage() == null ? e.toString() : e.getMessage();
+                main.post(() -> { selectedModel.setText("Model load failed"); status.setText("Engine: load failed"); new AlertDialog.Builder(this).setTitle("Could not load model").setMessage(message).setPositiveButton("OK",null).show(); });
+            }
+        });
+    }
+    private void unloadModel() {
+        worker.execute(() -> {
+            if(engineHandle!=0) nativeFreeModel(engineHandle);
+            engineHandle=0; selectedIndex=-1;
+            if(activeModelFd!=null) try { activeModelFd.close(); } catch(Exception ignored) {}
+            activeModelFd=null;
+            main.post(() -> selectedModel.setText("No model loaded"));
+        });
+    }
+    private void runInference() {
+        String question=prompt.getText().toString().trim();
+        if(question.isEmpty()) return;
+        if(engineHandle==0) { new AlertDialog.Builder(this).setMessage("Import and load a GGUF model first.").setPositiveButton("OK",null).show(); return; }
+        output.setText("Generating…");
+        worker.execute(() -> {
+            String answer;
+            try { answer=nativeGenerate(engineHandle,question,128); }
+            catch(Throwable e) { answer="Inference error: "+e.getMessage(); }
+            final String result=answer;
+            main.post(() -> output.setText(result));
+        });
+    }
+    @Override protected void onDestroy() {
+        worker.execute(() -> {
+            if(engineHandle!=0) nativeFreeModel(engineHandle);
+            if(activeModelFd!=null) try { activeModelFd.close(); } catch(Exception ignored) {}
+        });
+        worker.shutdown();
+        super.onDestroy();
     }
 }
