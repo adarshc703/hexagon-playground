@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(hexagon_playground)
+add_library(hexagon_native SHARED native-lib.cpp)
+find_library(log-lib log)
+target_link_libraries(hexagon_native ${log-lib})
