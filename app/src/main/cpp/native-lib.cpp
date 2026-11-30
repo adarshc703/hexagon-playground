@@ -95,7 +95,7 @@ Java_com_adarsh_hexagonplayground_MainActivity_nativeGenerate(JNIEnv * env, jobj
     tokens.resize((size_t)count);
     llama_memory_clear(llama_get_memory(engine->ctx), true);
     llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size());
-    if (llama_decode(engine->ctx, batch) != 0) return env->NewStringUTF("Prompt evaluation failed.");
+    if (llama_decode(engine->ctx, batch) != 0) return env->NewStringUTF("Prompt evaluation failed. The prompt may exceed the model context or available memory.");
 
     llama_sampler * sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
@@ -116,7 +116,7 @@ Java_com_adarsh_hexagonplayground_MainActivity_nativeGenerate(JNIEnv * env, jobj
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
         llama_batch nextBatch = llama_batch_get_one(&token, 1);
-        if (llama_decode(engine->ctx, nextBatch) != 0) break;
+        if (llama_decode(engine->ctx, nextBatch) != 0) { set_error("Generation stopped because llama.cpp could not evaluate the next token. Context or memory may be exhausted."); break; }
     }
     if (onToken && !pending.empty()) {
         jstring chunk = env->NewStringUTF(pending.c_str());
