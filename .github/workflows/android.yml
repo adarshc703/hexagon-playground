@@ -1,7 +1,7 @@
 name: Android APK
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feature/bundled-llama-cpp" ]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned llama.cpp source
+        run: git clone --depth 1 --branch b12760 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
