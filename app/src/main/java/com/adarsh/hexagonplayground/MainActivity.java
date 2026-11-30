@@ -8,7 +8,11 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import java.io.File;
+import java.io.InputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
@@ -29,10 +33,11 @@ public class MainActivity extends Activity {
     private EditText prompt;
     private String backend = "CPU";
     private long engineHandle = 0;
-    private ParcelFileDescriptor activeModelFd;
+    private File activeModelFile;
     private int selectedIndex = -1;
     private static native String nativeEngineStatus();
-    private static native long nativeLoadModel(int fd, int context, int threads);
+    private static native long nativeLoadModel(String path, int context, int threads);
+    private static native String nativeLastError();
     private static native String nativeGenerate(long handle, String prompt, int maxTokens);
     private static native void nativeFreeModel(long handle);
 
@@ -121,7 +126,7 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request==PICK_MODEL && result==RESULT_OK && data!=null && data.getData()!=null) {
-            Uri uri=data.getData(); String name=uri.getLastPathSegment(); if(name==null) name="Selected GGUF";
+            Uri uri=data.getData(); String name=getDisplayName(uri); if(name==null || name.trim().isEmpty()) name="Selected GGUF";
             try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch(Exception ignored) {}
             modelUris.add(uri); modelNames.add(name); renderModels();
         }
@@ -136,24 +141,82 @@ public class MainActivity extends Activity {
             card(modelList,row);
         }
     }
+    private String getDisplayName(Uri uri) {
+        try (android.database.Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (column >= 0) return cursor.getString(column);
+            }
+        } catch (Exception ignored) {}
+        return uri.getLastPathSegment();
+    }
+
+    private File copyModelToCache(Uri uri, String displayName) throws IOException {
+        String safeName = displayName == null ? "model.gguf" : displayName.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!safeName.toLowerCase(Locale.ROOT).endsWith(".gguf")) safeName += ".gguf";
+        File target = new File(getCacheDir(), "model-" + safeName);
+        File temp = new File(getCacheDir(), target.getName() + ".part");
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             FileOutputStream out = new FileOutputStream(temp)) {
+            if (in == null) throw new IOException("Android could not open the selected document.");
+            byte[] buffer = new byte[1024 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+            out.getFD().sync();
+        } catch (Exception e) {
+            temp.delete();
+            if (e instanceof IOException) throw (IOException)e;
+            throw new IOException("Could not copy model into app storage: " + e.getMessage(), e);
+        }
+        if (target.exists() && !target.delete()) {
+            temp.delete();
+            throw new IOException("Could not replace the cached model file.");
+        }
+        if (!temp.renameTo(target)) {
+            temp.delete();
+            throw new IOException("Could not finalize the model copy in app storage.");
+        }
+        if (target.length() == 0) {
+            target.delete();
+            throw new IOException("The selected GGUF file is empty.");
+        }
+        return target;
+    }
+
     private void loadModel(int index) {
-        selectedModel.setText("Loading "+modelNames.get(index)+" …");
-        status.setText("Engine: loading model; this may take a while.");
+        selectedModel.setText("Copying " + modelNames.get(index) + " into app storage…");
+        status.setText("Engine: preparing model file.");
         worker.execute(() -> {
-            ParcelFileDescriptor pfd = null;
+            File copied = null;
             try {
-                pfd = getContentResolver().openFileDescriptor(modelUris.get(index), "r");
-                if (pfd == null) throw new IllegalStateException("Could not open selected model file.");
-                long handle = nativeLoadModel(pfd.getFd(), 512, 3);
-                if (handle == 0) throw new IllegalStateException("llama.cpp could not load this GGUF. Check the file and available memory.");
+                copied = copyModelToCache(modelUris.get(index), modelNames.get(index));
+                final File modelFile = copied;
+                main.post(() -> selectedModel.setText("Loading " + modelNames.get(index) + "…"));
+                long handle = nativeLoadModel(modelFile.getAbsolutePath(), 512, 3);
+                if (handle == 0) {
+                    String detail;
+                    try { detail = nativeLastError(); } catch (Throwable ignored) { detail = "Native model loading failed."; }
+                    throw new IllegalStateException(detail);
+                }
                 if (engineHandle != 0) nativeFreeModel(engineHandle);
-                if (activeModelFd != null) activeModelFd.close();
-                engineHandle = handle; activeModelFd = pfd; pfd = null; selectedIndex = index;
-                main.post(() -> { selectedModel.setText("Loaded: "+modelNames.get(index)+" • context 512"); status.setText("Engine: model loaded · CPU"); output.setText("Ready. Ask your first question."); });
+                if (activeModelFile != null && !activeModelFile.equals(modelFile)) activeModelFile.delete();
+                engineHandle = handle;
+                activeModelFile = modelFile;
+                selectedIndex = index;
+                main.post(() -> {
+                    selectedModel.setText("Loaded: " + modelNames.get(index) + " • context 512");
+                    status.setText("Engine: model loaded · CPU");
+                    output.setText("Ready. Ask your first question.");
+                });
             } catch (Exception e) {
-                if (pfd != null) try { pfd.close(); } catch(Exception ignored) {}
+                if (copied != null && !copied.equals(activeModelFile)) copied.delete();
                 String message = e.getMessage() == null ? e.toString() : e.getMessage();
-                main.post(() -> { selectedModel.setText("Model load failed"); status.setText("Engine: load failed"); new AlertDialog.Builder(this).setTitle("Could not load model").setMessage(message).setPositiveButton("OK",null).show(); });
+                main.post(() -> {
+                    selectedModel.setText("Model load failed");
+                    status.setText("Engine: load failed");
+                    new AlertDialog.Builder(this).setTitle("Could not load model")
+                        .setMessage(message).setPositiveButton("OK", null).show();
+                });
             }
         });
     }
@@ -161,8 +224,8 @@ public class MainActivity extends Activity {
         worker.execute(() -> {
             if(engineHandle!=0) nativeFreeModel(engineHandle);
             engineHandle=0; selectedIndex=-1;
-            if(activeModelFd!=null) try { activeModelFd.close(); } catch(Exception ignored) {}
-            activeModelFd=null;
+            if(activeModelFile!=null) activeModelFile.delete();
+            activeModelFile=null;
             main.post(() -> selectedModel.setText("No model loaded"));
         });
     }
@@ -182,7 +245,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         worker.execute(() -> {
             if(engineHandle!=0) nativeFreeModel(engineHandle);
-            if(activeModelFd!=null) try { activeModelFd.close(); } catch(Exception ignored) {}
+            if(activeModelFile!=null) activeModelFile.delete();
         });
         worker.shutdown();
         super.onDestroy();
