@@ -5,6 +5,7 @@
 #include <vector>
 #include <mutex>
 #include <cstdio>
+#include <cstring>
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "HexagonLLM", __VA_ARGS__)
 
