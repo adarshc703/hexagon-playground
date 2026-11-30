@@ -27,7 +27,7 @@ jobs:
       - name: Build Qualcomm Hexagon HTP v73 runtime
         working-directory: app/src/main/cpp/llama.cpp
         run: |
-          python3 scripts/snapdragon/build.py --target android --hex-only --hex-arch v73 --install-dir pkg-hexagon-v73 --jobs 2
+          python3 scripts/snapdragon/build.py --target android --install-dir pkg-hexagon-v73 --jobs 2
       - name: Upload Hexagon HTP v73 runtime
         uses: actions/upload-artifact@v4
         with:
