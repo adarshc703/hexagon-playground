@@ -35,10 +35,12 @@ public class MainActivity extends Activity {
     private long engineHandle = 0;
     private File activeModelFile;
     private int selectedIndex = -1;
+    private volatile boolean modelBusy = false;
+    private volatile boolean generating = false;
     private static native String nativeEngineStatus();
     private static native long nativeLoadModel(String path, int context, int threads);
     private static native String nativeLastError();
-    private static native String nativeGenerate(long handle, String prompt, int maxTokens);
+    private static native String nativeGenerate(long handle, String prompt, int maxTokens, MainActivity callback);
     private static native void nativeFreeModel(long handle);
 
     private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density); }
@@ -184,6 +186,8 @@ public class MainActivity extends Activity {
     }
 
     private void loadModel(int index) {
+        if (modelBusy || generating) return;
+        modelBusy = true;
         selectedModel.setText("Copying " + modelNames.get(index) + " into app storage…");
         status.setText("Engine: preparing model file.");
         worker.execute(() -> {
@@ -192,7 +196,7 @@ public class MainActivity extends Activity {
                 copied = copyModelToCache(modelUris.get(index), modelNames.get(index));
                 final File modelFile = copied;
                 main.post(() -> selectedModel.setText("Loading " + modelNames.get(index) + "…"));
-                long handle = nativeLoadModel(modelFile.getAbsolutePath(), 512, 3);
+                long handle = nativeLoadModel(modelFile.getAbsolutePath(), 512, 4);
                 if (handle == 0) {
                     String detail;
                     try { detail = nativeLastError(); } catch (Throwable ignored) { detail = "Native model loading failed."; }
@@ -203,12 +207,14 @@ public class MainActivity extends Activity {
                 engineHandle = handle;
                 activeModelFile = modelFile;
                 selectedIndex = index;
+                modelBusy = false;
                 main.post(() -> {
                     selectedModel.setText("Loaded: " + modelNames.get(index) + " • context 512");
                     status.setText("Engine: model loaded · CPU");
                     output.setText("Ready. Ask your first question.");
                 });
             } catch (Exception e) {
+                modelBusy = false;
                 if (copied != null && !copied.equals(activeModelFile)) copied.delete();
                 String message = e.getMessage() == null ? e.toString() : e.getMessage();
                 main.post(() -> {
@@ -229,17 +235,28 @@ public class MainActivity extends Activity {
             main.post(() -> selectedModel.setText("No model loaded"));
         });
     }
+    private void onNativeToken(String token) {
+        main.post(() -> output.append(token));
+    }
+
     private void runInference() {
+        if (modelBusy) {
+            new AlertDialog.Builder(this).setMessage("The model is still loading. Please wait until loading finishes.").setPositiveButton("OK", null).show();
+            return;
+        }
+        if (generating) return;
         String question=prompt.getText().toString().trim();
         if(question.isEmpty()) return;
         if(engineHandle==0) { new AlertDialog.Builder(this).setMessage("Import and load a GGUF model first.").setPositiveButton("OK",null).show(); return; }
-        output.setText("Generating…");
+        generating = true;
+        output.setText("");
         worker.execute(() -> {
             String answer;
-            try { answer=nativeGenerate(engineHandle,question,128); }
+            try { answer=nativeGenerate(engineHandle,question,128,this); }
             catch(Throwable e) { answer="Inference error: "+e.getMessage(); }
             final String result=answer;
-            main.post(() -> output.setText(result));
+            generating = false;
+            main.post(() -> { if (output.length() == 0) output.setText(result); });
         });
     }
     @Override protected void onDestroy() {
